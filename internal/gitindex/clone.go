@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +92,13 @@ func CloneRepo(destDir, name, cloneURL string, settings map[string]string) (stri
 
 	// Prevent prompting
 	cmd.Stdin = &bytes.Buffer{}
-	log.Println("running:", cmd.Args)
+	logArgs := append([]string{}, cmd.Args...)
+	if len(logArgs) >= 2 {
+		idx := len(logArgs) - 2
+		logArgs[idx] = stripURLCredentials(logArgs[idx])
+	}
+	log.Println("running:", logArgs)
+
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
@@ -100,6 +107,17 @@ func CloneRepo(destDir, name, cloneURL string, settings map[string]string) (stri
 		log.Printf("addFetch: %v", err)
 	}
 	return repoDest, nil
+}
+
+func stripURLCredentials(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	if u.User != nil {
+		u.User = url.User(u.User.Username())
+	}
+	return u.String()
 }
 
 func setFetch(repoDir, remote, refspec string) error {

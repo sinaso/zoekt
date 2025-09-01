@@ -58,7 +58,7 @@ func main() {
 	githubURL := flag.String("url", "", "GitHub Enterprise url. If not set github.com will be used as the host.")
 	org := flag.String("org", "", "organization to mirror")
 	user := flag.String("user", "", "user to mirror")
-	token := flag.String("token", "", "file holding API token. If not set defaults to $HOME/.github-token if present, else uses unauthenticated GitHub client.")
+	tokenFile := flag.String("token", "", "file holding API token. If not set defaults to $HOME/.github-token if present, else uses unauthenticated GitHub client.")
 	forks := flag.Bool("forks", false, "also mirror forks.")
 	deleteRepos := flag.Bool("delete", false, "delete missing repos")
 	namePattern := flag.String("name", "", "only clone repos whose name matches the given regexp.")
@@ -80,7 +80,7 @@ func main() {
 
 	var host string
 	var client *github.Client
-	tc := newOAuthClient(token)
+	tc, token := newOAuthClient(tokenFile)
 	if *githubURL != "" {
 		rootURL, err := url.Parse(*githubURL)
 		if err != nil {
@@ -150,7 +150,7 @@ func main() {
 		repos = trimmed
 	}
 
-	if err := cloneRepos(destDir, repos); err != nil {
+	if err := cloneRepos(destDir, repos, token); err != nil {
 		log.Fatalf("cloneRepos: %v", err)
 	}
 
@@ -161,12 +161,12 @@ func main() {
 	}
 }
 
-func newOAuthClient(token *string) *http.Client {
+func newOAuthClient(tokenPath *string) (*http.Client, string) {
 	var content []byte
 	var err error
 
-	if *token != "" { // user explicitly provided a token which must exist
-		content, err = os.ReadFile(*token)
+	if *tokenPath != "" { // user explicitly provided a token which must exist
+		content, err = os.ReadFile(*tokenPath)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -174,17 +174,18 @@ func newOAuthClient(token *string) *http.Client {
 		defaultToken := filepath.Join(os.Getenv("HOME"), ".github-token")
 		content, err = os.ReadFile(defaultToken)
 		if err != nil && os.IsNotExist(err) { // use unauthenticated client
-			return nil
+			return nil, ""
 		} else if err != nil {
 			log.Fatal(err)
 		}
 	}
 
+	token := strings.TrimSpace(string(content))
 	ts := oauth2.StaticTokenSource(
 		&oauth2.Token{
-			AccessToken: strings.TrimSpace(string(content)),
+			AccessToken: token,
 		})
-	return oauth2.NewClient(context.Background(), ts)
+	return oauth2.NewClient(context.Background(), ts), token
 }
 
 func deleteStaleRepos(destDir string, filter *gitindex.Filter, repos []*github.Repository, user string) error {
@@ -292,7 +293,7 @@ func itoa(p *int) string {
 	return ""
 }
 
-func cloneRepos(destDir string, repos []*github.Repository) error {
+func cloneRepos(destDir string, repos []*github.Repository, token string) error {
 	for _, r := range repos {
 		host, err := url.Parse(*r.HTMLURL)
 		if err != nil {
@@ -309,11 +310,21 @@ func cloneRepos(destDir string, repos []*github.Repository) error {
 			"zoekt.github-subscribers": itoa(r.SubscribersCount),
 			"zoekt.github-forks":       itoa(r.ForksCount),
 
-			"zoekt.archived": marshalBool(r.Archived != nil && *r.Archived),
-			"zoekt.fork":     marshalBool(r.Fork != nil && *r.Fork),
-			"zoekt.public":   marshalBool(r.Private == nil || !*r.Private),
+			"zoekt.archived":    marshalBool(r.Archived != nil && *r.Archived),
+			"zoekt.fork":        marshalBool(r.Fork != nil && *r.Fork),
+			"zoekt.public":      marshalBool(r.Private == nil || !*r.Private),
+			"remote.origin.url": *r.CloneURL,
 		}
-		dest, err := gitindex.CloneRepo(destDir, *r.FullName, *r.CloneURL, config)
+		cloneURL := *r.CloneURL
+		if token != "" {
+			u, err := url.Parse(cloneURL)
+			if err != nil {
+				return err
+			}
+			u.User = url.UserPassword("x-access-token", token)
+			cloneURL = u.String()
+		}
+		dest, err := gitindex.CloneRepo(destDir, *r.FullName, cloneURL, config)
 		if err != nil {
 			return err
 		}
